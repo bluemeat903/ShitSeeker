@@ -114,51 +114,42 @@ function copyText(t) {
 function addHit(h) {
   const tbody = ensureHitsTable();
   const tr = document.createElement('tr');
+  const cover = h.pic ? `<img src="${escapeHtml(h.pic)}" referrerpolicy="no-referrer" style="width:120px;height:75px;object-fit:cover;border-radius:4px;background:#222">` : '';
+  const statBar = `<div style="display:flex;gap:10px;color:var(--muted);font-size:11px;margin-top:4px">
+    ${h.play ? '▶ '+formatNum(h.play) : ''}
+    ${h.danmaku ? ' · 弹 '+formatNum(h.danmaku) : ''}
+    ${h.duration ? ' · '+h.duration : ''}
+  </div>`;
   tr.innerHTML = `
-    <td><a href="${h.url}" target="_blank" rel="noopener">${escapeHtml(h.bvid)}</a></td>
-    <td>${escapeHtml(h.title)}</td>
-    <td>${escapeHtml(h.author)}</td>
-    <td><span class="tag">${escapeHtml(h.tag)}</span></td>
-    <td>${h.score}</td>
+    <td>${cover}<div style="margin-top:4px"><a href="${h.url}" target="_blank" rel="noopener" style="font-size:11px">${escapeHtml(h.bvid)}</a></div></td>
+    <td>
+      <div style="font-weight:500">${escapeHtml(h.title)}</div>
+      <div style="color:var(--muted);font-size:12px;margin-top:2px">@${escapeHtml(h.author)}</div>
+      ${statBar}
+    </td>
+    <td><span class="tag">${escapeHtml(h.tag)}</span><div style="margin-top:6px;font-size:18px;font-weight:600;color:var(--accent)">${h.score}</div></td>
     <td>
       <div style="color:var(--muted);font-size:12px">${escapeHtml(h.reason)}</div>
       <textarea class="comment-edit" rows="2" style="margin-top:6px;font-family:monospace;font-size:12px;width:100%">${escapeHtml(h.suggested_comment)}</textarea>
-      <div style="margin-top:4px;display:flex;gap:6px">
-        <button class="copy-btn">📋 复制</button>
-        <button class="send-btn primary" style="padding:3px 10px;font-size:11px">📤 一键评论</button>
+      <div style="margin-top:4px;display:flex;gap:6px;align-items:center">
+        <button class="copy-btn">📋 复制评论</button>
+        <a href="${h.url}" target="_blank" rel="noopener" class="copy-btn" style="text-decoration:none">🔗 打开 B站</a>
         <span class="send-status" style="font-size:11px;color:var(--muted)"></span>
       </div>
     </td>`;
   const ta = tr.querySelector('.comment-edit');
-  tr.querySelector('.copy-btn').addEventListener('click', () => copyText(ta.value));
-  tr.querySelector('.send-btn').addEventListener('click', async (e) => {
-    const status = tr.querySelector('.send-status');
-    if (!confirm(`确定给视频 ${h.bvid}\n《${h.title}》\n发评论：\n\n${ta.value}\n\n点确定提交。`)) return;
-    e.target.disabled = true;
-    status.textContent = '提交中…';
-    status.style.color = 'var(--muted)';
-    try {
-      const r = await fetch('api/comment', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({bvid: h.bvid, text: ta.value}),
-      });
-      const j = await r.json();
-      if (r.ok && j.ok) {
-        status.textContent = `✓ 已发，rpid=${j.rpid}`;
-        status.style.color = 'var(--ok)';
-        e.target.textContent = '✓ 已发';
-      } else {
-        status.textContent = '✗ ' + (j.detail || JSON.stringify(j));
-        status.style.color = 'var(--err)';
-        e.target.disabled = false;
-      }
-    } catch (err) {
-      status.textContent = '✗ ' + err.message;
-      status.style.color = 'var(--err)';
-      e.target.disabled = false;
-    }
+  tr.querySelector('.copy-btn').addEventListener('click', () => {
+    copyText(ta.value);
+    tr.querySelector('.send-status').textContent = '✓ 已复制到剪贴板';
+    tr.querySelector('.send-status').style.color = 'var(--ok)';
   });
   tbody.appendChild(tr);
+}
+
+function formatNum(n) {
+  if (n >= 10000) return (n/10000).toFixed(1) + '万';
+  if (n >= 1000) return (n/1000).toFixed(1) + 'k';
+  return String(n);
 }
 
 let currentTaskId = null;
@@ -176,6 +167,7 @@ async function startScan() {
     search_order: $('search_order').value || 'totalrank',
     search_pages: parseInt($('search_pages').value) || 1,
     skip_visited: $('skip_visited').checked,
+    dfs_on_hit: $('dfs_on_hit') ? $('dfs_on_hit').checked : true,
     max_videos: parseInt($('max_videos').value) || 30,
     max_depth: parseInt($('max_depth').value) || 3,
     related_per_video: parseInt($('related_per_video').value) || 8,
@@ -263,6 +255,37 @@ async function stopScan() {
   }
 }
 
+// ---- 预置关键词库 ----
+const KEYWORD_PRESETS = {
+  lieqi: [
+    "猎奇", "诡异", "都市怪谈", "深夜恐怖", "禁忌", "细思极恐",
+    "灵异事件", "未解之谜", "民间怪事", "奇葩", "重口味"
+  ],
+  chouxiang: [
+    "抽象", "giao", "奥利给", "刘华强", "老八秘制小汉堡", "药水哥",
+    "原批", "典中典", "鬼畜", "电棍", "抽象老哥", "孝子", "急了急了"
+  ],
+  langeng: [
+    "栓Q", "退退退", "芭比Q了", "yyds", "绝绝子", "你这背景太假了",
+    "尊嘟假嘟", "原来你也玩原神", "芜湖起飞", "那咋了",
+    "我真的会谢", "破防了", "孩子已经长大了"
+  ],
+};
+
+function applyPreset(preset) {
+  const ta = $('keywords');
+  if (preset === 'clear') { ta.value = ''; return; }
+  let words = [];
+  if (preset === 'all') {
+    words = [...KEYWORD_PRESETS.lieqi, ...KEYWORD_PRESETS.chouxiang, ...KEYWORD_PRESETS.langeng];
+  } else if (KEYWORD_PRESETS[preset]) {
+    words = KEYWORD_PRESETS[preset];
+  }
+  const existing = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+  const merged = Array.from(new Set([...existing, ...words]));
+  ta.value = merged.join('\n');
+}
+
 // ---- 事件绑定（DOMContentLoaded 时）----
 document.addEventListener('DOMContentLoaded', () => {
   $('tab-scan').addEventListener('click', () => showTab('scan'));
@@ -271,6 +294,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-stop').addEventListener('click', stopScan);
   $('btn-clear-hits').addEventListener('click', clearHits);
   $('btn-save-config').addEventListener('click', saveConfig);
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.addEventListener('click', () => applyPreset(btn.getAttribute('data-preset')));
+  });
   const btnReset = $('btn-reset-visited');
   if (btnReset) btnReset.addEventListener('click', async () => {
     if (!confirm('确定清空已访问历史？下次会从头开始爬。')) return;

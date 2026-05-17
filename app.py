@@ -174,25 +174,38 @@ async def get_related(bvid: str, limit: int) -> list[dict]:
     return items
 
 
-async def get_summary(bvid: str, credential: Credential) -> str:
+async def get_summary_and_info(bvid: str, credential: Credential) -> tuple[str, dict]:
+    """返回 (AI总结, 视频元信息)。元信息含 pic / stat / duration 等。"""
     v = video.Video(bvid=bvid, credential=credential)
+    info: dict = {}
+    summary = ""
     try:
         info = await v.get_info()
+    except Exception as e:
+        logging.warning(f"取 {bvid} info 失败: {e}")
+        return "", {}
+    try:
         cid = info["cid"]
         up_mid = info["owner"]["mid"]
         conclusion = await v.get_ai_conclusion(cid=cid, up_mid=up_mid)
+        mr = (conclusion or {}).get("model_result", {}) or {}
+        summary_text = mr.get("summary", "") or ""
+        outline = mr.get("outline") or []
+        parts = [summary_text] if summary_text else []
+        for sec in outline:
+            t = sec.get("title", "")
+            if t:
+                parts.append(f"- {t}")
+        summary = "\n".join(parts).strip()
     except Exception as e:
         logging.warning(f"取 {bvid} AI 总结失败: {e}")
-        return ""
-    mr = (conclusion or {}).get("model_result", {}) or {}
-    summary = mr.get("summary", "") or ""
-    outline = mr.get("outline") or []
-    parts = [summary] if summary else []
-    for sec in outline:
-        title = sec.get("title", "")
-        if title:
-            parts.append(f"- {title}")
-    return "\n".join(parts).strip()
+    return summary, info
+
+
+async def get_summary(bvid: str, credential: Credential) -> str:
+    """旧接口，保持兼容。"""
+    s, _ = await get_summary_and_info(bvid, credential)
+    return s
 
 
 class Judge:
@@ -236,6 +249,7 @@ class ScanRequest(BaseModel):
     search_order: str = "totalrank"
     search_pages: int = 1
     skip_visited: bool = True
+    dfs_on_hit: bool = True
     max_videos: int = 30
     max_depth: int = 3
     related_per_video: int = 8
@@ -308,7 +322,7 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
             push("progress", processed=processed, queued=len(queue), hits=hits, total=req.max_videos)
             push("log", level="info", message=f"[{processed}/{req.max_videos}] depth={depth} {bvid} 《{v['title']}》")
 
-            summary = await get_summary(bvid, credential)
+            summary, vinfo = await get_summary_and_info(bvid, credential)
             if summary:
                 push("log", level="debug", message=f"  AI总结: {summary[:60]}…")
 
@@ -331,6 +345,9 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                 hits += 1
                 friends = cfg.get("friends", [])
                 names = " ".join(f"@{f['name']}" for f in friends)
+                stat = (vinfo or {}).get("stat") or {}
+                dur_s = (vinfo or {}).get("duration", 0)
+                dur_str = f"{dur_s//60}:{dur_s%60:02d}" if dur_s else ""
                 push("hit", **{
                     "bvid": bvid,
                     "url": f"https://www.bilibili.com/video/{bvid}",
@@ -341,7 +358,24 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     "reason": reason,
                     "summary": (summary or "")[:200],
                     "suggested_comment": f"{names} 这玩意儿你们品品：{tag}",
+                    "pic": (vinfo or {}).get("pic", ""),
+                    "play": stat.get("view", 0),
+                    "danmaku": stat.get("danmaku", 0),
+                    "duration": dur_str,
                 })
+
+                # DFS 深挖：命中后立刻把它的推荐插到队首
+                if req.dfs_on_hit and depth < req.max_depth:
+                    push("log", level="ok", message=f"  ★ 命中，深挖其推荐 (depth={depth+1})")
+                    related = await get_related(bvid, req.related_per_video)
+                    inserted = 0
+                    for r in related:
+                        if r["bvid"] and r["bvid"] not in visited:
+                            queue.insert(0, (r, depth + 1))  # 插队首
+                            inserted += 1
+                    push("log", level="debug", message=f"    插入队首 {inserted} 条")
+                    await asyncio.sleep(0.3)
+                    continue  # 跳过下方的 BFS 推荐（已在 DFS 里加过）
 
             if depth < req.max_depth:
                 related = await get_related(bvid, req.related_per_video)
@@ -487,53 +521,8 @@ async def state_reset():
     return {"ok": True, "cleared": before}
 
 
-class CommentRequest(BaseModel):
-    bvid: str
-    text: str
-
-
-# 节流：避免短时间内对同个视频或全局太频繁
-_LAST_COMMENT_TS: dict[str, float] = {"_global": 0.0}
-_PER_VIDEO_COOLDOWN = 60.0
-_GLOBAL_COOLDOWN = 8.0
-
-
-@app.post("/api/comment")
-async def post_one_comment(req: CommentRequest):
-    """单次发送评论。由用户在前端为某条命中视频点【一键评论】触发。
-    服务端节流：同视频 60s 一次，全局 8s 一次。"""
-    cfg = load_config()
-    if not cfg.get("bilibili", {}).get("SESSDATA"):
-        raise HTTPException(400, "未配置 B站 cookie")
-
-    now = time.time()
-    last_global = _LAST_COMMENT_TS.get("_global", 0)
-    if now - last_global < _GLOBAL_COOLDOWN:
-        raise HTTPException(429, f"全局节流，请 {_GLOBAL_COOLDOWN - (now - last_global):.1f}s 后再点")
-    last_vid = _LAST_COMMENT_TS.get(req.bvid, 0)
-    if now - last_vid < _PER_VIDEO_COOLDOWN:
-        raise HTTPException(429, f"该视频刚刚评论过，请 {_PER_VIDEO_COOLDOWN - (now - last_vid):.1f}s 后再试")
-
-    try:
-        from bilibili_api import comment as bili_comment
-        from bilibili_api.comment import CommentResourceType
-        v = video.Video(bvid=req.bvid)
-        info = await v.get_info()
-        aid = int(info["aid"])
-        credential = make_credential(cfg)
-        result = await bili_comment.send_comment(
-            text=req.text,
-            oid=aid,
-            type_=CommentResourceType.VIDEO,
-            credential=credential,
-        )
-    except Exception as e:
-        logging.exception("发送评论失败")
-        raise HTTPException(500, f"{type(e).__name__}: {e}")
-
-    _LAST_COMMENT_TS["_global"] = now
-    _LAST_COMMENT_TS[req.bvid] = now
-    return {"ok": True, "rpid": (result or {}).get("rpid"), "result": result}
+# 评论功能已移除：本工具仅做分析，不调 B 站评论接口。
+# 命中视频请用前端【复制评论】+【打开 B 站】手动操作。
 
 
 # 配置项中加入"min_score_threshold" + "judge_prompt"已经在 saveConfig 支持
