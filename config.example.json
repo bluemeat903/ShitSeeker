@@ -1,0 +1,19 @@
+{
+  "bilibili": {
+    "_comment": "登录 bilibili.com 后 F12 → Application → Cookies → 复制以下四项",
+    "SESSDATA": "",
+    "bili_jct": "",
+    "buvid3": "",
+    "DedeUserID": ""
+  },
+  "deepseek": {
+    "_comment": "https://platform.deepseek.com 申请 API Key",
+    "api_key": "",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat"
+  },
+  "friends": [
+    {"name": "张三", "uid": 12345678}
+  ],
+  "judge_prompt": "你是内容分类器。判断视频是否属于'猎奇/抽象/烂梗浓度高'类型。\n回答 JSON: {\"is_match\": true/false, \"score\": 0-10, \"tag\": \"猎奇|抽象|烂梗|普通\", \"reason\": \"一句话\"}\n只输出 JSON 不要别的。"
+}

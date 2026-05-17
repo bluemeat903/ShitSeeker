@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>ShitSeeker - B站猎奇/抽象/烂梗扫描器</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #1a2028; --border: #2a3441;
+    --text: #e6e8eb; --muted: #8b95a3; --accent: #fb7299;
+    --hit: #ffb74d; --ok: #4ade80; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  header {
+    padding: 16px 24px; background: var(--panel); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  header h1 { margin: 0; font-size: 18px; color: var(--accent); }
+  header .tabs { display: flex; gap: 4px; }
+  header .tabs button {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  header .tabs button.active { background: var(--accent); color: white; border-color: var(--accent); }
+  main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input, textarea, select {
+    width: 100%; background: #0a0f14; color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 80px; font-family: monospace; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .row.three { grid-template-columns: 1fr 1fr 1fr; }
+  .row.four { grid-template-columns: 1fr 1fr 1fr 1fr; }
+  button.primary {
+    background: var(--accent); color: white; border: none; padding: 10px 20px;
+    border-radius: 4px; cursor: pointer; font-size: 14px; font-weight: 500;
+  }
+  button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.secondary {
+    background: transparent; color: var(--text); border: 1px solid var(--border);
+    padding: 8px 16px; border-radius: 4px; cursor: pointer; font-size: 13px;
+  }
+  .stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px;
+  }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; text-align: center; }
+  .stat .num { font-size: 24px; font-weight: 600; color: var(--accent); }
+  .stat .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .log {
+    background: #050709; border: 1px solid var(--border); border-radius: 4px;
+    padding: 10px; height: 240px; overflow-y: auto; font-family: monospace; font-size: 12px;
+  }
+  .log .info { color: var(--text); }
+  .log .debug { color: var(--muted); }
+  .log .error { color: var(--err); }
+  .log .ok { color: var(--ok); }
+  .hits-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .hits-table th, .hits-table td {
+    padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top;
+  }
+  .hits-table th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  .hits-table tr:hover { background: rgba(255,255,255,0.02); }
+  .tag {
+    display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px;
+    background: var(--hit); color: #1a1a1a;
+  }
+  .hits-table a { color: var(--accent); text-decoration: none; }
+  .hits-table a:hover { text-decoration: underline; }
+  .copy-btn {
+    background: rgba(251,114,153,0.15); color: var(--accent); border: 1px solid var(--accent);
+    border-radius: 3px; padding: 3px 8px; font-size: 11px; cursor: pointer; margin-top: 4px;
+  }
+  .empty { color: var(--muted); padding: 24px; text-align: center; font-size: 13px; }
+  .warn {
+    background: rgba(248,113,113,0.1); border-left: 3px solid var(--err); padding: 10px 14px;
+    border-radius: 4px; font-size: 12px; color: #fca5a5; margin-bottom: 16px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>💩 ShitSeeker · 猎奇 / 抽象 / 烂梗扫描器</h1>
+  <div class="tabs">
+    <button id="tab-scan" class="active" onclick="showTab('scan')">扫描</button>
+    <button id="tab-config" onclick="showTab('config')">配置</button>
+  </div>
+</header>
+<main>
+
+<!-- 扫描面板 -->
+<section id="panel-scan" class="panel active">
+  <div class="card">
+    <h2>种子关键词与爬取参数</h2>
+    <label>种子关键词（每行一个）</label>
+    <textarea id="keywords" placeholder="猎奇&#10;抽象&#10;迷惑行为大赏"></textarea>
+    <div class="row four" style="margin-top:12px">
+      <div><label>最多视频数</label><input id="max_videos" type="number" value="30" min="1"></div>
+      <div><label>最大深度</label><input id="max_depth" type="number" value="2" min="0"></div>
+      <div><label>每视频推荐数</label><input id="related_per_video" type="number" value="6" min="0"></div>
+      <div><label>每关键词搜索数</label><input id="search_per_keyword" type="number" value="8" min="1"></div>
+    </div>
+    <div style="margin-top:14px">
+      <button id="btn-scan" class="primary" onclick="startScan()">▶ 开始扫描</button>
+      <button class="secondary" onclick="stopScan()">停止</button>
+      <button class="secondary" onclick="clearHits()">清空结果</button>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="num" id="s-processed">0</div><div class="lbl">已处理</div></div>
+    <div class="stat"><div class="num" id="s-queued">0</div><div class="lbl">队列</div></div>
+    <div class="stat"><div class="num" id="s-hits">0</div><div class="lbl">命中</div></div>
+    <div class="stat"><div class="num" id="s-total">-</div><div class="lbl">上限</div></div>
+  </div>
+
+  <div class="card">
+    <h2>实时日志</h2>
+    <div id="log" class="log"></div>
+  </div>
+
+  <div class="card">
+    <h2>命中视频（点链接打开 B站，复制评论手动粘贴发送）</h2>
+    <div id="hits-wrap">
+      <div class="empty">还没有命中结果</div>
+    </div>
+  </div>
+</section>
+
+<!-- 配置面板 -->
+<section id="panel-config" class="panel">
+  <div class="warn">
+    ⚠️ 你的 B站 cookie + DeepSeek key 保存在本地 config.json，不要把这个文件提交到 git。
+    用完想撤回授权：B站 设置里"安全中心 → 设备管理"踢掉登录，DeepSeek 控制台撤销 key。
+  </div>
+
+  <div class="card">
+    <h2>B站 Cookie（登录 bilibili.com 后 F12 → Application → Cookies → bilibili.com）</h2>
+    <div class="row">
+      <div><label>SESSDATA</label><input id="bili_SESSDATA" placeholder="留空表示不修改"></div>
+      <div><label>bili_jct (CSRF)</label><input id="bili_jct" placeholder="留空表示不修改"></div>
+    </div>
+    <div class="row">
+      <div><label>buvid3</label><input id="bili_buvid3" placeholder="留空表示不修改"></div>
+      <div><label>DedeUserID (你自己的 UID)</label><input id="bili_DedeUserID" placeholder="留空表示不修改"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>DeepSeek</h2>
+    <div class="row three">
+      <div><label>API Key</label><input id="ds_api_key" placeholder="留空表示不修改"></div>
+      <div><label>Base URL</label><input id="ds_base_url" value="https://api.deepseek.com/v1"></div>
+      <div><label>Model</label><input id="ds_model" value="deepseek-chat"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>好友 @ 名单（命中视频时给你拼好评论文案用）</h2>
+    <label>JSON 数组，每项 {name, uid}</label>
+    <textarea id="friends" rows="6">[
+  {"name": "好友1", "uid": 0},
+  {"name": "好友2", "uid": 0}
+]</textarea>
+  </div>
+
+  <div class="card">
+    <h2>判定 Prompt</h2>
+    <textarea id="judge_prompt" rows="6"></textarea>
+  </div>
+
+  <button class="primary" onclick="saveConfig()">💾 保存配置</button>
+  <span id="cfg-status" style="margin-left:12px;color:var(--muted)"></span>
+</section>
+
+</main>
+
+<script>
+let evtSource = null;
+
+function showTab(name) {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  document.getElementById('panel-' + name).classList.add('active');
+  document.getElementById('tab-' + name).classList.add('active');
+  if (name === 'config') loadConfig();
+}
+
+async function loadConfig() {
+  const r = await fetch('/api/config');
+  const c = await r.json();
+  const bb = c.bilibili || {};
+  document.getElementById('bili_SESSDATA').placeholder = bb.SESSDATA || '未配置';
+  document.getElementById('bili_jct').placeholder = bb.bili_jct || '未配置';
+  document.getElementById('bili_buvid3').placeholder = bb.buvid3 || '未配置';
+  document.getElementById('bili_DedeUserID').value = bb.DedeUserID || '';
+  const ds = c.deepseek || {};
+  document.getElementById('ds_api_key').placeholder = ds.api_key || '未配置';
+  document.getElementById('ds_base_url').value = ds.base_url || 'https://api.deepseek.com/v1';
+  document.getElementById('ds_model').value = ds.model || 'deepseek-chat';
+  if (c.friends) document.getElementById('friends').value = JSON.stringify(c.friends, null, 2);
+  if (c.judge_prompt) document.getElementById('judge_prompt').value = c.judge_prompt;
+}
+
+async function saveConfig() {
+  const status = document.getElementById('cfg-status');
+  let friends, judge_prompt;
+  try {
+    friends = JSON.parse(document.getElementById('friends').value);
+  } catch (e) {
+    status.textContent = '✗ friends 不是合法 JSON';
+    status.style.color = 'var(--err)';
+    return;
+  }
+  judge_prompt = document.getElementById('judge_prompt').value;
+  const payload = {
+    bilibili: {
+      SESSDATA: document.getElementById('bili_SESSDATA').value,
+      bili_jct: document.getElementById('bili_jct').value,
+      buvid3: document.getElementById('bili_buvid3').value,
+      DedeUserID: document.getElementById('bili_DedeUserID').value,
+    },
+    deepseek: {
+      api_key: document.getElementById('ds_api_key').value,
+      base_url: document.getElementById('ds_base_url').value,
+      model: document.getElementById('ds_model').value,
+    },
+    friends, judge_prompt,
+  };
+  const r = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const result = await r.json();
+  if (result.ok) {
+    status.textContent = '✓ 已保存';
+    status.style.color = 'var(--ok)';
+    // 清空 input（避免误以为还要填）
+    ['bili_SESSDATA', 'bili_jct', 'bili_buvid3', 'ds_api_key'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    loadConfig();
+  } else {
+    status.textContent = '✗ 保存失败';
+    status.style.color = 'var(--err)';
+  }
+}
+
+function addLog(level, msg) {
+  const log = document.getElementById('log');
+  const div = document.createElement('div');
+  div.className = level;
+  const ts = new Date().toLocaleTimeString();
+  div.textContent = `[${ts}] ${msg}`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function clearLog() {
+  document.getElementById('log').innerHTML = '';
+}
+
+function clearHits() {
+  document.getElementById('hits-wrap').innerHTML = '<div class="empty">还没有命中结果</div>';
+  document.getElementById('s-hits').textContent = '0';
+}
+
+function ensureHitsTable() {
+  let wrap = document.getElementById('hits-wrap');
+  if (!wrap.querySelector('table')) {
+    wrap.innerHTML = `<table class="hits-table">
+      <thead><tr>
+        <th>BV</th><th>标题</th><th>UP</th><th>tag</th><th>分</th><th>理由 + 建议评论</th>
+      </tr></thead><tbody id="hits-tbody"></tbody></table>`;
+  }
+  return document.getElementById('hits-tbody');
+}
+
+function addHit(h) {
+  const tbody = ensureHitsTable();
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td><a href="${h.url}" target="_blank">${h.bvid}</a></td>
+    <td>${escapeHtml(h.title)}</td>
+    <td>${escapeHtml(h.author)}</td>
+    <td><span class="tag">${escapeHtml(h.tag)}</span></td>
+    <td>${h.score}</td>
+    <td>
+      <div style="color:var(--muted);font-size:12px">${escapeHtml(h.reason)}</div>
+      <div style="margin-top:6px;font-family:monospace;font-size:12px;background:#050709;padding:6px 8px;border-radius:3px">
+        ${escapeHtml(h.suggested_comment)}
+      </div>
+      <button class="copy-btn" onclick='copyText(${JSON.stringify(h.suggested_comment)})'>复制评论</button>
+    </td>
+  `;
+  tbody.appendChild(tr);
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+}
+
+function copyText(t) {
+  navigator.clipboard.writeText(t).then(() => addLog('ok', '已复制: ' + t));
+}
+
+async function startScan() {
+  const keywords = document.getElementById('keywords').value
+    .split('\n').map(s => s.trim()).filter(Boolean);
+  if (keywords.length === 0) {
+    alert('请填写至少一个种子关键词');
+    return;
+  }
+  const payload = {
+    keywords,
+    max_videos: parseInt(document.getElementById('max_videos').value) || 30,
+    max_depth: parseInt(document.getElementById('max_depth').value) || 2,
+    related_per_video: parseInt(document.getElementById('related_per_video').value) || 6,
+    search_per_keyword: parseInt(document.getElementById('search_per_keyword').value) || 8,
+  };
+  clearLog();
+  clearHits();
+  document.getElementById('s-total').textContent = payload.max_videos;
+  document.getElementById('btn-scan').disabled = true;
+
+  // 用 fetch + ReadableStream 解析 SSE（EventSource 不支持 POST）
+  try {
+    const r = await fetch('/api/scan', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const events = buf.split('\n\n');
+      buf = events.pop();
+      for (const block of events) {
+        const lines = block.split('\n');
+        let dataLine = lines.find(l => l.startsWith('data: '));
+        if (!dataLine) continue;
+        try {
+          const d = JSON.parse(dataLine.slice(6));
+          handleEvent(d);
+        } catch (e) {}
+      }
+    }
+  } catch (e) {
+    addLog('error', '连接错误: ' + e.message);
+  } finally {
+    document.getElementById('btn-scan').disabled = false;
+  }
+}
+
+function handleEvent(d) {
+  if (d.type === 'log') {
+    addLog(d.level || 'info', d.message);
+  } else if (d.type === 'progress') {
+    document.getElementById('s-processed').textContent = d.processed;
+    document.getElementById('s-queued').textContent = d.queued;
+    document.getElementById('s-hits').textContent = d.hits;
+  } else if (d.type === 'hit') {
+    addHit(d);
+    document.getElementById('s-hits').textContent =
+      (parseInt(document.getElementById('s-hits').textContent) || 0) + 1;
+  } else if (d.type === 'done') {
+    addLog('ok', `✓ 完成：处理 ${d.processed}，命中 ${d.hits}`);
+  } else if (d.type === 'error') {
+    addLog('error', d.message);
+  }
+}
+
+function stopScan() {
+  // 后端是流式生成器，前端断开连接后会因 GeneratorExit 自然结束
+  // 这里简单做法：刷新页面（粗暴但有效）
+  if (confirm('停止当前扫描？')) location.reload();
+}
+</script>
+</body>
+</html>
