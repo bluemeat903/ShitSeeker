@@ -578,11 +578,16 @@ select {
     linear-gradient(rgba(255,46,147,0.035) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,46,147,0.035) 1px, transparent 1px);
   background-size: 28px 28px;
-  min-height: 520px;
-  max-height: 78vh;
+  min-height: 280px;
+  max-height: 92vh;
+  height: 620px;          /* 默认高度，可拖动调整 */
   overflow: auto;
   border-top: 1px solid var(--border);
+  cursor: grab;
+  resize: vertical;       /* 用户在右下角可拖动调整高度 */
 }
+.hits-graph.panning { cursor: grabbing; }
+.hits-graph.panning * { user-select: none; pointer-events: none; }
 .hits-canvas {
   position: relative;
   width: 1000px;
@@ -914,10 +919,10 @@ select {
     8px 8px 0 var(--ink-2),
     0 0 0 1px rgba(255,46,147,0.4),
     0 16px 48px rgba(0,0,0,0.6);
-  width: 480px;
-  height: 620px;
-  min-width: 340px;
-  min-height: 260px;
+  width: 560px;
+  height: 760px;
+  min-width: 360px;
+  min-height: 360px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -992,6 +997,161 @@ select {
   background: #000;
   border: 1px solid var(--border-hard);
 }
+
+/* ── 浮窗内嵌播放器 ───────────────────────────────────────── */
+.fp-player-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #000;
+  border: 1px solid var(--lime);
+  box-shadow: 0 0 0 1px rgba(211,255,58,0.3), 0 6px 20px rgba(0,0,0,0.5);
+  overflow: hidden;
+}
+.fp-iframe {
+  width: 100%; height: 100%;
+  border: none; display: block;
+  background: #000;
+}
+.fp-cover-overlay {
+  position: absolute; inset: 0;
+  cursor: pointer;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fp-cover-overlay img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0.8;
+  transition: opacity 0.15s;
+}
+.fp-cover-overlay:hover img { opacity: 1; }
+.fp-cover-overlay .fp-play-btn {
+  position: absolute;
+  width: 64px; height: 64px;
+  border-radius: 50%;
+  background: rgba(211,255,58,0.95);
+  color: var(--ink);
+  font-size: 28px;
+  display: grid; place-items: center;
+  font-weight: 700;
+  padding-left: 5px;
+  box-shadow: 0 0 28px rgba(211,255,58,0.6), 0 4px 12px rgba(0,0,0,0.5);
+  transition: transform 0.18s;
+}
+.fp-cover-overlay:hover .fp-play-btn {
+  transform: scale(1.1);
+}
+
+.fp-player-toolbar {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.fp-player-toolbar .action-btn { padding: 5px 10px; font-size: 10px; letter-spacing: 0.1em; }
+.fp-player-toolbar .action-btn.play-all { color: var(--lime); border-color: var(--lime); }
+.fp-player-toolbar .action-btn.play-all:hover { background: var(--lime); color: var(--ink); }
+
+/* ── 紧贴播放器下方的发评论框 ─────────────────────────────── */
+.fp-send-row {
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--ink);
+  border: 1px dashed var(--magenta);
+}
+.fp-send-row textarea {
+  width: 100%;
+  background: var(--ink-2);
+  border: 1px solid var(--border-hard);
+  color: var(--bone);
+  font-family: var(--fs-mono);
+  font-size: 12px;
+  padding: 7px 9px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 40px;
+}
+.fp-send-row textarea:focus { border-color: var(--magenta); box-shadow: 0 0 0 2px rgba(255,46,147,0.2); }
+.fp-send-row .fp-send-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.fp-send-row .action-btn { padding: 5px 12px; font-size: 11px; }
+.fp-send-row .action-btn.send {
+  background: var(--magenta);
+  color: var(--ink);
+  border-color: var(--magenta);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.fp-send-row .action-btn.send:hover {
+  box-shadow: 0 0 12px rgba(255,46,147,0.6);
+  transform: translateY(-1px);
+}
+.fp-send-row .send-status {
+  font-family: var(--fs-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ── 实时评论 section ────────────────────────────────────── */
+.fp-live-head {
+  display: flex; gap: 8px; align-items: center;
+  margin-bottom: 6px;
+}
+.fp-live-head .action-btn { padding: 3px 8px; font-size: 10px; }
+.fp-live-tabs {
+  display: flex; gap: 4px;
+  margin-bottom: 6px;
+}
+.fp-live-tabs button {
+  appearance: none; cursor: pointer;
+  background: transparent;
+  color: var(--bone-dim);
+  border: 1px solid var(--border-hard);
+  font-family: var(--fs-mono);
+  font-size: 10px;
+  padding: 3px 10px;
+  letter-spacing: 0.1em;
+}
+.fp-live-tabs button.active {
+  background: var(--magenta); color: var(--ink); border-color: var(--magenta);
+}
+.fp-live-list {
+  background: var(--ink);
+  border: 1px solid var(--border-hard);
+  max-height: 280px;
+  overflow: auto;
+  padding: 6px 10px;
+  font-family: var(--fs-mono);
+  font-size: 12px;
+  color: var(--bone-dim);
+  line-height: 1.55;
+}
+.fp-live-list .lc {
+  padding: 7px 0;
+  border-bottom: 1px dotted var(--border);
+}
+.fp-live-list .lc:last-child { border: none; }
+.fp-live-list .lc-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  margin-bottom: 3px;
+  font-size: 10px;
+}
+.fp-live-list .lc-author { color: var(--cyan); font-weight: 700; }
+.fp-live-list .lc-likes { color: var(--muted); }
+.fp-live-list .lc-text { color: var(--bone); }
+.fp-live-list .lc.has-at { background: rgba(211,255,58,0.05); border-left: 2px solid var(--lime); padding-left: 8px; margin-left: -8px; }
+.fp-live-list .lc.has-at .lc-author { color: var(--lime); }
+.fp-live-list .empty { color: var(--muted); padding: 14px 4px; text-align: center; }
 
 .fp-stamps {
   display: flex;
@@ -1224,7 +1384,7 @@ select {
   display: flex;
   align-items: stretch;
   gap: 0;
-  min-height: calc(100vh - 180px);
+  min-height: 460px;       /* 不再撑满视口，由 §04 拖动决定 */
   background:
     radial-gradient(ellipse 60% 50% at 65% 25%, rgba(255,46,147,0.06), transparent 70%),
     radial-gradient(ellipse 50% 40% at 30% 80%, rgba(46,229,255,0.04), transparent 70%);
@@ -1268,7 +1428,7 @@ select {
 .sidebar.collapsed .sidebar-inner,
 .sidebar.collapsed .sidebar-actions { opacity: 0; pointer-events: none; }
 .sidebar.collapsed::before {
-  content: "刷·石·机";
+  content: "拾·屎·中";
   position: absolute;
   top: 60px;
   left: 50%;
@@ -1352,6 +1512,12 @@ select {
   flex-wrap: wrap;
 }
 .sidebar-actions .action-btn { flex: 1; min-width: 0; }
+.action-btn.play-all {
+  border-color: var(--lime);
+  color: var(--lime);
+  letter-spacing: 0.14em;
+}
+.action-btn.play-all:hover { background: var(--lime); color: var(--ink); }
 
 /* ── main stage ─────────────────────────────────────────── */
 .main-stage {
@@ -1365,11 +1531,25 @@ select {
   margin-bottom: 18px;
 }
 .stage-block {
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   margin-bottom: 0;
   box-shadow: 8px 8px 0 var(--ink-2);
+  position: relative;
+}
+/* 拖动手柄装饰 (resize 在右下角，加视觉提示) */
+.stage-block::after {
+  content: "↕ 抓右下角拖一拖屎石谱高度";
+  position: absolute;
+  right: 24px;
+  bottom: 4px;
+  font-family: var(--fs-mono);
+  font-size: 9px;
+  color: var(--muted);
+  letter-spacing: 0.1em;
+  pointer-events: none;
+  opacity: 0.6;
 }
 .stage-head {
   display: flex; align-items: baseline; gap: 16px;
@@ -1536,6 +1716,143 @@ select {
   border-top: none;
 }
 
+/* ── HISTORY PANEL · 猎奇树 ─────────────────────────────── */
+#panel-history { padding: 0; margin: 0; max-width: none; }
+.history-shell {
+  padding: 22px clamp(20px, 3vw, 36px);
+  background:
+    radial-gradient(ellipse 50% 40% at 50% 0%, rgba(255,46,147,0.05), transparent 70%);
+}
+.history-head {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 18px; flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.history-head .stage-title { font-size: 30px; margin-bottom: 4px; }
+.history-sub {
+  font-family: var(--fs-mono);
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+}
+.history-actions {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+}
+
+/* ── PLAYER PANEL · 一键播放 ────────────────────────────── */
+.player-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 64px;
+  width: 640px;
+  max-width: calc(100vw - 36px);
+  height: 460px;
+  max-height: calc(100vh - 100px);
+  background: var(--surface);
+  border: 1px solid var(--lime);
+  box-shadow:
+    8px 8px 0 var(--ink-2),
+    0 0 0 1px rgba(211,255,58,0.35),
+    0 16px 48px rgba(0,0,0,0.6);
+  display: none;
+  flex-direction: column;
+  z-index: 160;
+  overflow: hidden;
+  resize: both;
+  min-width: 360px;
+  min-height: 280px;
+}
+.player-panel.open { display: flex; animation: panelPop 0.32s cubic-bezier(.2,1.2,.4,1) both; }
+.pp-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px;
+  background: var(--lime);
+  color: var(--ink);
+  flex-shrink: 0;
+  cursor: grab;
+}
+.pp-head.dragging { cursor: grabbing; }
+.pp-head .pp-no {
+  font-family: var(--fs-mono);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+.pp-head .pp-title {
+  flex: 1;
+  font-family: var(--fs-display);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pp-btn {
+  appearance: none; cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--ink);
+  color: var(--ink);
+  font-family: var(--fs-mono);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 8px;
+}
+.pp-btn:hover { background: var(--ink); color: var(--lime); }
+.pp-btn.close { color: var(--ink); }
+.pp-auto {
+  display: flex; align-items: center; gap: 5px;
+  font-family: var(--fs-mono); font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+.pp-auto input { accent-color: var(--ink); margin: 0; }
+.pp-iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #000;
+  display: block;
+}
+.pp-meta {
+  padding: 6px 12px;
+  background: var(--ink-2);
+  font-family: var(--fs-mono);
+  font-size: 10px;
+  color: var(--bone-dim);
+  letter-spacing: 0.05em;
+  border-top: 1px solid var(--border-hard);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 右键菜单 ─────────────────────────────────────────── */
+.ctx-menu {
+  position: fixed;
+  background: var(--ink);
+  border: 1px solid var(--magenta);
+  box-shadow: 5px 5px 0 var(--ink-2);
+  padding: 4px 0;
+  font-family: var(--fs-mono);
+  font-size: 12px;
+  color: var(--bone);
+  z-index: 250;
+  min-width: 200px;
+  display: none;
+}
+.ctx-menu.open { display: block; }
+.ctx-menu .ctx-item {
+  padding: 8px 14px;
+  cursor: pointer;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  border-bottom: 1px dotted var(--border);
+}
+.ctx-menu .ctx-item:last-child { border-bottom: none; }
+.ctx-menu .ctx-item:hover { background: var(--magenta); color: var(--ink); }
+
 /* ── scrollbar ─────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-track { background: var(--ink-2); }
@@ -1587,23 +1904,27 @@ select {
     <div class="mast-stack">
       <h1 class="brand">SHITSEEKER</h1>
       <div class="brand-zh">刷 · 石 · 机</div>
-      <div class="brand-sub">B站 ／ 猎奇 抽象 烂梗 ／ 这集神了 v3.2</div>
+      <div class="brand-sub">B站屎海 ／ 猎奇 抽象 烂梗 ／ 拾石 · 验屎 · 入史 v3.3</div>
     </div>
   </div>
   <div class="mast-right">
     <div class="pills">
-      <span class="pill on">SYSTEM</span>
-      <span class="pill">STRICT·MODE</span>
-      <span class="pill">∂F·BFS</span>
+      <span class="pill on">拾石就位</span>
+      <span class="pill">严验模式</span>
+      <span class="pill">沿屎脉刨</span>
     </div>
     <nav class="tabs">
       <button id="tab-scan" class="tab-btn active" type="button">
-        <span class="tab-no">§01</span>
-        <span>扫 · SCAN</span>
+        <span class="tab-no">⛏ §01</span>
+        <span>拾屎 · SEEK</span>
+      </button>
+      <button id="tab-history" class="tab-btn" type="button">
+        <span class="tab-no">🪨 §02</span>
+        <span>屎史 · HISTORY</span>
       </button>
       <button id="tab-config" class="tab-btn" type="button">
-        <span class="tab-no">§02</span>
-        <span>配 · CONFIG</span>
+        <span class="tab-no">🛠 §03</span>
+        <span>拾石装备 · GEAR</span>
       </button>
     </nav>
   </div>
@@ -1611,6 +1932,16 @@ select {
 
 <div class="marquee" aria-hidden="true">
   <div class="marquee-track">
+    <span>拾屎</span><span class="sep">⛏</span>
+    <span>验石</span><span class="sep">▲</span>
+    <span>入史</span><span class="sep">▲</span>
+    <span>屎海无垠</span><span class="sep">▲</span>
+    <span>沿屎脉刨</span><span class="sep">⛏</span>
+    <span>包浆神屎</span><span class="sep">▲</span>
+    <span>这坨真神</span><span class="sep">▲</span>
+    <span>屎家底</span><span class="sep">▲</span>
+    <span>验屎师</span><span class="sep">⚖</span>
+    <span>拾石老饕</span><span class="sep">▲</span>
     <span>猎奇</span><span class="sep">▲</span>
     <span>抽象</span><span class="sep">▲</span>
     <span>烂梗</span><span class="sep">▲</span>
@@ -1623,14 +1954,11 @@ select {
     <span>栓Q</span><span class="sep">▲</span>
     <span>药水哥</span><span class="sep">▲</span>
     <span>电棍</span><span class="sep">▲</span>
-    <span>鬼畜</span><span class="sep">▲</span>
     <span>典·急·麻·绷</span><span class="sep">▲</span>
     <span>都是孝子</span><span class="sep">▲</span>
-    <span>赎罪券</span><span class="sep">▲</span>
-    <span>SHITSEEKER · v3.1</span><span class="sep">▲</span>
-    <span>猎奇</span><span class="sep">▲</span>
-    <span>抽象</span><span class="sep">▲</span>
-    <span>烂梗</span><span class="sep">▲</span>
+    <span>包浆出土</span><span class="sep">⛏</span>
+    <span>拾着真屎就死磕</span><span class="sep">⛏</span>
+    <span>SHITSEEKER · 刷石机 · v3.3</span><span class="sep">⛏</span>
   </div>
 </div>
 
@@ -1648,8 +1976,8 @@ select {
         <!-- §01 -->
         <div class="side-block">
           <div class="side-block-head">
-            <span class="no">§01</span>
-            <h3>要看什么石</h3>
+            <span class="no">⛏ §01</span>
+            <h3>今天拾哪坨屎</h3>
             <span class="en">SEEDS</span>
           </div>
           <div class="side-block-body">
@@ -1658,33 +1986,33 @@ select {
               <button class="preset" type="button" data-preset="chouxiang">＋抽象</button>
               <button class="preset" type="button" data-preset="langeng">＋烂梗</button>
               <button class="preset" type="button" data-preset="all">＋全套</button>
-              <button class="preset danger" type="button" data-preset="clear">清空</button>
+              <button class="preset danger" type="button" data-preset="clear">倒屎筐</button>
             </div>
-            <textarea id="keywords" placeholder="猎奇&#10;迷惑行为大赏&#10;深夜怪谈…"></textarea>
+            <textarea id="keywords" placeholder="一行一道屎脉关键词↓&#10;猎奇&#10;迷惑行为大赏&#10;深夜怪谈…"></textarea>
           </div>
         </div>
 
         <!-- §02 -->
         <div class="side-block">
           <div class="side-block-head">
-            <span class="no">§02</span>
-            <h3>刷石参数</h3>
-            <span class="en">OPS</span>
+            <span class="no">🛠 §02</span>
+            <h3>拾屎装备</h3>
+            <span class="en">GEAR</span>
           </div>
           <div class="side-block-body">
             <div class="field">
-              <label>组合模式</label>
+              <label>屎条配方</label>
               <select id="keyword_mode">
-                <option value="and" selected>AND ─ 串联严判</option>
-                <option value="or">OR  ─ 并联并集</option>
+                <option value="and" selected>AND · 每条屎都得对上</option>
+                <option value="or">OR · 任一坨对上就拾</option>
               </select>
             </div>
             <div class="field">
-              <label>搜索排序</label>
+              <label>出屎顺序</label>
               <select id="search_order">
-                <option value="totalrank">综合</option>
-                <option value="click">最多播放</option>
-                <option value="pubdate">最新发布</option>
+                <option value="totalrank">综合（B站默认）</option>
+                <option value="click">最多人围观</option>
+                <option value="pubdate">最新出炉</option>
                 <option value="dm">最多弹幕</option>
                 <option value="scores">最多评论</option>
                 <option value="stow">最多收藏</option>
@@ -1692,34 +2020,34 @@ select {
             </div>
             <div class="side-stack">
               <div class="field">
-                <label>视频上限</label>
+                <label>最多拾几石</label>
                 <input id="max_videos" type="number" value="30" min="1">
               </div>
               <div class="field">
-                <label>最大深度</label>
+                <label>屎海深度</label>
                 <input id="max_depth" type="number" value="3" min="0">
               </div>
               <div class="field">
-                <label>每视频推荐</label>
+                <label>每石牵几石</label>
                 <input id="related_per_video" type="number" value="8" min="0">
               </div>
               <div class="field">
-                <label>每词搜索</label>
+                <label>每词初拾</label>
                 <input id="search_per_keyword" type="number" value="10" min="1">
               </div>
               <div class="field">
-                <label>搜索翻页</label>
+                <label>翻屎页深</label>
                 <input id="search_pages" type="number" value="3" min="1" max="10">
               </div>
             </div>
             <div class="field switch-field" style="flex-direction:column; align-items:flex-start; gap:10px; margin-top:10px">
               <label class="switch">
                 <input id="skip_visited" type="checkbox" checked>
-                <span class="switch-label">跳过已扫</span>
+                <span class="switch-label">跳过拾过的屎</span>
               </label>
               <label class="switch">
                 <input id="dfs_on_hit" type="checkbox" checked>
-                <span class="switch-label">神集即深挖 DFS</span>
+                <span class="switch-label">拾着真屎就死磕</span>
               </label>
             </div>
           </div>
@@ -1728,13 +2056,14 @@ select {
 
       <div class="sidebar-actions">
         <button id="btn-scan" class="execute" type="button">
-          <span class="cn">执行</span>
-          <span class="en">EXECUTE</span>
+          <span class="cn">⛏ 下海拾屎</span>
+          <span class="en">SEEK</span>
         </button>
+        <button id="btn-play-all" class="action-btn play-all" type="button">▶ 沿屎脉连刷</button>
         <div class="action-row">
-          <button id="btn-stop" class="action-btn warn" type="button">■ 中止</button>
-          <button id="btn-clear-hits" class="action-btn" type="button">清空</button>
-          <button id="btn-reset-visited" class="action-btn danger" type="button">⌫ 历史</button>
+          <button id="btn-stop" class="action-btn warn" type="button">■ 上岸</button>
+          <button id="btn-clear-hits" class="action-btn" type="button">倒屎筐</button>
+          <button id="btn-reset-visited" class="action-btn danger" type="button">⌫ 抹拾迹</button>
         </div>
       </div>
     </aside>
@@ -1744,37 +2073,37 @@ select {
       <div class="hud">
         <div class="hud-box" id="hb-processed">
           <div class="num" id="s-processed">000</div>
-          <div class="lbl"><span class="cn">已处理</span><span>PROCESSED</span></div>
+          <div class="lbl"><span class="cn">已嗅</span><span>SNIFFED</span></div>
         </div>
         <div class="hud-box" id="hb-queued">
           <div class="num" id="s-queued">000</div>
-          <div class="lbl"><span class="cn">队列</span><span>QUEUED</span></div>
+          <div class="lbl"><span class="cn">待嗅</span><span>QUEUED</span></div>
         </div>
         <div class="hud-box hit" id="hb-hits">
           <div class="num" id="s-hits">000</div>
-          <div class="lbl"><span class="cn">神集</span><span>HIT</span></div>
+          <div class="lbl"><span class="cn">真屎</span><span>SHIT&nbsp;★</span></div>
         </div>
         <div class="hud-box" id="hb-total">
           <div class="num" id="s-total">—</div>
-          <div class="lbl"><span class="cn">上限</span><span>TARGET</span></div>
+          <div class="lbl"><span class="cn">屎额</span><span>QUOTA</span></div>
         </div>
       </div>
 
       <article class="block stage-block">
         <div class="stage-head">
-          <h1 class="stage-title">这集神了</h1>
-          <span class="stage-sub">DOSSIER · TREE / NET</span>
+          <h1 class="stage-title">🪨 这石神了 · 屎金石谱</h1>
+          <span class="stage-sub">STONE MAP · 沿屎脉的树/网</span>
           <span class="graph-meta" id="graph-meta"></span>
         </div>
         <div id="hits-wrap" class="hits-graph">
-          <div class="hits-empty">— 待扫描 · NO MATCHES YET —</div>
+          <div class="hits-empty">— 屎海未泛 · 还没下手拾 —</div>
         </div>
         <div class="hits-legend">
-          <span class="lg-item"><span class="lg-dot kw"></span>关键词</span>
+          <span class="lg-item"><span class="lg-dot kw"></span>屎脉</span>
           <span class="lg-item"><span class="lg-dot hit lieqi"></span>猎奇</span>
           <span class="lg-item"><span class="lg-dot hit chouxiang"></span>抽象</span>
           <span class="lg-item"><span class="lg-dot hit langeng"></span>烂梗</span>
-          <span class="lg-item hint">悬停 → 看石头 · 点击 → 上手把玩</span>
+          <span class="lg-item hint">悬停 → 验石 · 点击 → 把玩 · 右键 → 沿屎脉续拾</span>
         </div>
       </article>
     </div>
@@ -1783,17 +2112,66 @@ select {
 
 <div id="graph-tooltip" class="graph-tooltip"></div>
 
+<!-- ── HISTORY PANEL · 猎奇树（持久化） ──────────────────── -->
+<section id="panel-history" class="panel">
+  <div class="history-shell">
+    <div class="history-head">
+      <div>
+        <h1 class="stage-title">🪨 屎史树 · 家底</h1>
+        <div class="history-sub">历来拾到的屎石都在这棵屎史树上 · 拖动平移 · 悬停验石 · 点击把玩 · 右键沿屎脉续拾</div>
+      </div>
+      <div class="history-actions">
+        <span id="history-meta" class="graph-meta"></span>
+        <button id="btn-history-reload" class="action-btn" type="button">⟳ 翻屎堆</button>
+        <button id="btn-history-play" class="action-btn play-all" type="button">▶ 通屎连刷</button>
+        <button id="btn-history-clear" class="action-btn danger" type="button">⌫ 砸屎家底</button>
+      </div>
+    </div>
+    <article class="block stage-block">
+      <div id="history-wrap" class="hits-graph">
+        <div class="hits-empty">— 屎史一片空白 · 先去拾几石 —</div>
+      </div>
+      <div class="hits-legend">
+        <span class="lg-item"><span class="lg-dot kw"></span>屎脉</span>
+        <span class="lg-item"><span class="lg-dot hit lieqi"></span>猎奇</span>
+        <span class="lg-item"><span class="lg-dot hit chouxiang"></span>抽象</span>
+        <span class="lg-item"><span class="lg-dot hit langeng"></span>烂梗</span>
+        <span class="lg-item hint">拖动平移 · 点击 → 把玩 · 右键 → 沿屎脉续拾</span>
+      </div>
+    </article>
+  </div>
+</section>
+
+<!-- ── PLAYER PANEL · 一键播放（DFS）─────────────────────── -->
+<div id="player-panel" class="player-panel">
+  <div class="pp-head">
+    <span class="pp-no" id="pp-no">🪨 这坨 · 001/000</span>
+    <span class="pp-title" id="pp-title">—</span>
+    <button id="pp-prev" class="pp-btn" type="button" title="上一坨">‹</button>
+    <button id="pp-next" class="pp-btn" type="button" title="下一坨">›</button>
+    <label class="pp-auto" title="刷完一坨自动续下一坨 (B 站 iframe 不暴露 ended 事件，仅作开关意图)">
+      <input id="pp-auto" type="checkbox" checked> 连刷
+    </label>
+    <button id="pp-open" class="pp-btn" type="button" title="新窗去 B 站本尊">↗</button>
+    <button id="pp-close" class="pp-btn close" type="button" title="关闭">×</button>
+  </div>
+  <iframe id="pp-iframe" class="pp-iframe" allowfullscreen
+          referrerpolicy="no-referrer"
+          sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
+  <div class="pp-meta" id="pp-meta"></div>
+</div>
+
 <!-- ── log drawer · 右下角弹出抽屉（§03）─── -->
 <button id="log-fab" class="log-fab" type="button">
-  <span>§03 实时日志</span>
+  <span>📜 拾屎流水账</span>
   <span id="log-badge" class="log-fab-badge zero">0</span>
 </button>
 <div id="log-drawer" class="log-drawer">
   <div class="log-drawer-head">
-    <span class="ldh-no">§03</span>
-    <span class="ldh-title">实时日志 / LIVE FEED</span>
+    <span class="ldh-no">📜</span>
+    <span class="ldh-title">拾屎流水账 · 现场播报 / LIVE</span>
     <span class="dot"></span>
-    <button id="log-drawer-clear" class="log-drawer-btn" type="button" title="清空">⌫</button>
+    <button id="log-drawer-clear" class="log-drawer-btn" type="button" title="抹账本">⌫</button>
     <button id="log-drawer-close" class="log-drawer-btn" type="button" title="关闭">×</button>
   </div>
   <div id="log" class="log"></div>
@@ -1802,36 +2180,36 @@ select {
 <!-- ── CONFIG PANEL ───────────────────────────────────────── -->
 <section id="panel-config" class="panel">
   <div class="warn-banner">
-    <strong>⚠ 危险物品</strong>
-    你的 B站 Cookie 与 DeepSeek Key 会落盘到 <code>config.json</code>，<b>不要</b>上传 git。
+    <strong>🚧 拾屎私货</strong>
+    你的 B站 Cookie 与 DeepSeek Key 会落盘到 <code>config.json</code>，<b>千万</b>别提交 git。
     撤回授权：B站「安全中心 → 设备管理」踢掉登录、DeepSeek 控制台撤销 API Key。
   </div>
 
   <article class="block">
     <div class="block-head">
-      <span class="no">§A</span>
-      <h2>B站 Cookie</h2>
+      <span class="no">🪪 §A</span>
+      <h2>B站拾屎证 (Cookie)</h2>
       <span class="en">F12 → APPLICATION → COOKIES</span>
     </div>
     <div class="block-body">
       <div class="ops-grid cols2">
-        <div class="field"><label>SESSDATA</label><input id="bili_SESSDATA" placeholder="留空 = 不修改"></div>
-        <div class="field"><label>bili_jct (CSRF)</label><input id="bili_jct" placeholder="留空 = 不修改"></div>
-        <div class="field"><label>buvid3</label><input id="bili_buvid3" placeholder="留空 = 不修改"></div>
-        <div class="field"><label>DedeUserID</label><input id="bili_DedeUserID" placeholder="留空 = 不修改"></div>
+        <div class="field"><label>SESSDATA</label><input id="bili_SESSDATA" placeholder="留空 = 不动"></div>
+        <div class="field"><label>bili_jct (CSRF)</label><input id="bili_jct" placeholder="留空 = 不动"></div>
+        <div class="field"><label>buvid3</label><input id="bili_buvid3" placeholder="留空 = 不动"></div>
+        <div class="field"><label>DedeUserID</label><input id="bili_DedeUserID" placeholder="留空 = 不动"></div>
       </div>
     </div>
   </article>
 
   <article class="block">
     <div class="block-head">
-      <span class="no">§B</span>
-      <h2>DeepSeek 引擎</h2>
-      <span class="en">JUDGE ENGINE</span>
+      <span class="no">🧪 §B</span>
+      <h2>验屎引擎 (DeepSeek)</h2>
+      <span class="en">ASSAY · JUDGE</span>
     </div>
     <div class="block-body">
       <div class="ops-grid cols3">
-        <div class="field"><label>API Key</label><input id="ds_api_key" placeholder="留空 = 不修改"></div>
+        <div class="field"><label>API Key</label><input id="ds_api_key" placeholder="留空 = 不动"></div>
         <div class="field"><label>Base URL</label><input id="ds_base_url" value="https://api.deepseek.com/v1"></div>
         <div class="field"><label>Model</label><input id="ds_model" value="deepseek-chat"></div>
       </div>
@@ -1840,66 +2218,66 @@ select {
 
   <article class="block">
     <div class="block-head">
-      <span class="no">§C</span>
-      <h2>好友 @ 名单</h2>
-      <span class="en">@-LIST</span>
+      <span class="no">📣 §C</span>
+      <h2>召屎名册 (好友 @)</h2>
+      <span class="en">RALLY LIST</span>
     </div>
     <div class="block-body">
-      <span class="label">JSON 数组 · 每项 { name, uid }</span>
+      <span class="label">JSON 数组 · 每项 { name, uid } · 拾到神屎时拼好 @ 召集文案</span>
       <textarea id="friends" rows="6" style="margin-top:8px">[
-  {"name": "好友1", "uid": 0},
-  {"name": "好友2", "uid": 0}
+  {"name": "屎友1", "uid": 0},
+  {"name": "屎友2", "uid": 0}
 ]</textarea>
     </div>
   </article>
 
   <article class="block">
     <div class="block-head">
-      <span class="no">§D</span>
-      <h2>判定阈值 / Prompt</h2>
-      <span class="en">VERDICT KERNEL</span>
+      <span class="no">⚖ §D</span>
+      <h2>验屎标准 · 验屎师手册</h2>
+      <span class="en">ASSAY RULES</span>
     </div>
     <div class="block-body">
       <div class="ops-grid cols3" style="margin-bottom:14px">
         <div class="field">
-          <label>命中阈值 (0–10) · 越高越严</label>
+          <label>收屎阈值 (0–10) · 越高越挑</label>
           <input id="min_score_threshold" type="number" min="0" max="10" step="0.5" value="7">
         </div>
         <div class="field">
-          <label>@救活 · 最少评论数</label>
+          <label>@救屎 · 最少召集数</label>
           <input id="at_rescue_min_count" type="number" min="0" step="1" value="5">
         </div>
         <div class="field">
-          <label>@救活 · 最低比例</label>
+          <label>@救屎 · 最低召集率</label>
           <input id="at_rescue_min_ratio" type="number" min="0" max="1" step="0.05" value="0.3">
         </div>
         <div class="field">
-          <label>@否决 · 最高比例</label>
+          <label>@毙屎 · 最高召集率</label>
           <input id="at_veto_max_ratio" type="number" min="0" max="1" step="0.01" value="0.05">
         </div>
         <div class="field">
-          <label>@否决 · 最少样本</label>
+          <label>@毙屎 · 最少围观</label>
           <input id="at_veto_min_sample" type="number" min="0" step="1" value="10">
         </div>
       </div>
       <div class="warn-banner" style="margin-bottom:10px; border-left-color: var(--cyan); color: #b8eaff">
-        <strong style="color: var(--cyan)">⚖ @复议</strong>
-        DS 没过门槛但 @ 比例 ≥ 救活阈值 → 不再硬救活，而是把 @ 信号回喂 DS 让其
-        二次判断：真猎奇 vs. 游戏攻略召集 / 粉丝打卡 / 信息分享。多花一次 DS 调用换准度。
+        <strong style="color: var(--cyan)">⚖ @救屎复议</strong>
+        DS 验不过门槛 + @ 召集率 ≥ 救屎阈值 → 把 @ 信号回喂验屎师让其二次鉴定：
+        真神屎 vs. 游戏攻略召集 / 粉丝打卡 / 信息转发。多一次 DS 调用换准度。
       </div>
       <div class="warn-banner" style="margin-bottom:14px; border-left-color: var(--orange); color: #ffbda3">
-        <strong style="color: var(--orange)">✗ @否决</strong>
-        DS 即便过了，若 @ 比例 &lt; 否决阈值（且样本 ≥ 最少样本）→ 强行毙掉（群众不愿分享 ≈ 不是真的稀有）。
+        <strong style="color: var(--orange)">✗ @毙屎</strong>
+        DS 即便发了证，若 @ 召集率 &lt; 毙屎阈值（且围观样本够）→ 强行打回（没人愿叫屎友 ≈ 不是真稀奇）。
       </div>
-      <span class="label">Prompt · 可自由改写</span>
+      <span class="label">验屎师手册 · 可自由改写</span>
       <textarea id="judge_prompt" rows="14" style="margin-top:8px"></textarea>
     </div>
   </article>
 
   <div class="cfg-save-row">
     <button id="btn-save-config" class="execute" type="button">
-      <span class="cn">保存</span>
-      <span class="en">COMMIT</span>
+      <span class="cn">🔒 入屎库</span>
+      <span class="en">SAVE</span>
     </button>
     <span id="cfg-status"></span>
   </div>
@@ -1909,7 +2287,8 @@ select {
 
 <div id="panels-root"></div>
 <div id="panels-dock"></div>
+<div id="ctx-menu" class="ctx-menu"></div>
 
-<script src="static/app.js?v=15"></script>
+<script src="static/app.js?v=18"></script>
 </body>
 </html>

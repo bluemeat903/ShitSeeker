@@ -50,7 +50,33 @@ bili412.install()
 
 CONFIG_PATH = Path("config.json")
 STATE_PATH = Path("state.json")
+HISTORY_PATH = Path("history.json")
 INDEX_HTML = Path(__file__).parent / "index.html"
+HISTORY_CAP = 2000
+
+
+def load_history() -> list[dict]:
+    if not HISTORY_PATH.exists():
+        return []
+    try:
+        with HISTORY_PATH.open(encoding="utf-8") as f:
+            return list(json.load(f).get("hits", []))
+    except Exception:
+        return []
+
+
+def append_history(new_hits: list[dict]) -> None:
+    """追加命中到历史；同 bvid 去重保留最新；尾部封顶 HISTORY_CAP。"""
+    if not new_hits:
+        return
+    cur = load_history()
+    seen_new = {h["bvid"] for h in new_hits}
+    cur = [h for h in cur if h.get("bvid") not in seen_new]
+    cur.extend(new_hits)
+    if len(cur) > HISTORY_CAP:
+        cur = cur[-HISTORY_CAP:]
+    with HISTORY_PATH.open("w", encoding="utf-8") as f:
+        json.dump({"hits": cur}, f, ensure_ascii=False, indent=2)
 
 
 def load_visited() -> set[str]:
@@ -491,7 +517,8 @@ class Judge:
 # ---------- 扫描器 ----------
 
 class ScanRequest(BaseModel):
-    keywords: list[str]
+    keywords: list[str] = []
+    seed_bvids: list[str] = []   # 从历史视频继续挖：跳过搜索阶段，直接入队
     keyword_mode: str = "and"  # "and" 拼成一句搜，"or" 各搜各的
     search_order: str = "totalrank"
     search_pages: int = 1
@@ -529,6 +556,10 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
         if req.skip_visited and persistent_visited:
             push("log", level="info", message=f"加载了 {len(persistent_visited)} 个已访问视频，会跳过")
         queue: list[tuple[dict, int]] = []
+        # 父系追踪：bvid → (parent_bvid|None, parent_kw|None, depth)
+        parentage: dict[str, tuple[str | None, str | None, int]] = {}
+        # 这次扫描产生的所有命中（结束时落盘历史）
+        session_hits: list[dict] = []
 
         # 搜索阶段：始终对每个关键词分别搜（最大化种子覆盖）
         # AND 关系通过 DeepSeek 判定阶段 enforce
@@ -536,6 +567,21 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
         if required_tags:
             push("log", level="info",
                  message=f"AND 严判模式：DeepSeek 必须同时认定具备所有标签 {required_tags} 才命中")
+
+        # 入队种子：要么从 seed_bvids（历史续挖），要么走关键词搜索
+        if req.seed_bvids:
+            seed_kw = "⇢ 从历史"
+            new_count = 0
+            for bvid in req.seed_bvids:
+                # 历史续挖：即便 BV 已在 visited 也强制入队（用户显式指定的起点）
+                visited.discard(bvid)
+                v = {"bvid": bvid, "title": "", "author": "", "desc": ""}
+                queue.append((v, 0))
+                push("node", bvid=bvid, title=f"(历史续挖 {bvid})", author="",
+                     parent=None, parent_kw=seed_kw, depth=0)
+                new_count += 1
+            push("log", level="info",
+                 message=f"⇢ 历史续挖：强制入队 {new_count} 个种子 BV ({req.seed_bvids[:3]}…)")
 
         for kw in req.keywords:
             if task["cancel"]:
@@ -553,11 +599,18 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     new_count += 1
             push("log", level="info",
                  message=f"  共得 {len(items)} 条，加入队列 {new_count} 条新视频（去重历史后）")
+            for v in items:
+                parentage.setdefault(v["bvid"], (None, kw, 0))
             await asyncio.sleep(0.3)
 
         processed = 0
         hits = 0
         risk_streak = 0   # 连续 412 计数
+        # seed_bvids 续挖的种子也记一下根关系（在 seed_bvids 入队时已 push node，这里补 parentage）
+        if req.seed_bvids:
+            for bvid in req.seed_bvids:
+                parentage.setdefault(bvid, (None, "⇢ 从历史", 0))
+
         while queue and processed < req.max_videos:
             if task["cancel"]:
                 push("log", level="info", message="已取消")
@@ -574,6 +627,13 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
             push("processing", bvid=bvid)
 
             signals, vinfo = await get_comment_signals(bvid, credential)
+            # 续挖种子可能没有标题/作者，用 vinfo 补
+            if (not v.get("title")) and vinfo:
+                v["title"] = vinfo.get("title") or v.get("title") or bvid
+            if (not v.get("author")) and vinfo:
+                v["author"] = (vinfo.get("owner") or {}).get("name", "") or ""
+            if (not v.get("desc")) and vinfo:
+                v["desc"] = vinfo.get("desc") or ""
             th = signals.get("trigger_hits", {})
             if signals.get("risk_blocked"):
                 risk_streak += 1
@@ -662,7 +722,8 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                 stat = (vinfo or {}).get("stat") or {}
                 dur_s = (vinfo or {}).get("duration", 0)
                 dur_str = f"{dur_s//60}:{dur_s%60:02d}" if dur_s else ""
-                push("hit", **{
+                p_bvid, p_kw, p_depth = parentage.get(bvid, (None, None, depth))
+                hit_payload = {
                     "bvid": bvid,
                     "url": f"https://www.bilibili.com/video/{bvid}",
                     "title": v["title"],
@@ -676,6 +737,10 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     "danmaku": stat.get("danmaku", 0),
                     "duration": dur_str,
                     "desc": (v.get("desc", "") or "")[:240],
+                    "parent": p_bvid,
+                    "parent_kw": p_kw,
+                    "depth": p_depth,
+                    "discovered_at": time.time(),
                     "signals": {
                         "n_hot": signals.get("n_hot", 0),
                         "n_latest": signals.get("n_latest", 0),
@@ -689,7 +754,9 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     },
                     "reconsidered": reconsidered,
                     "top_comments": signals.get("top_comments", []),
-                })
+                }
+                push("hit", **hit_payload)
+                session_hits.append(hit_payload)
 
                 # DFS 深挖：命中后立刻把它的推荐插到队首
                 if req.dfs_on_hit and depth < req.max_depth:
@@ -701,6 +768,7 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                             queue.insert(0, (r, depth + 1))  # 插队首
                             push("node", bvid=r["bvid"], title=r.get("title", ""),
                                  author=r.get("author", ""), parent=bvid, depth=depth + 1)
+                            parentage.setdefault(r["bvid"], (bvid, None, depth + 1))
                             inserted += 1
                     push("log", level="debug", message=f"    插入队首 {inserted} 条")
                     await asyncio.sleep(0.5 + random.random() * 0.6)
@@ -713,6 +781,7 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                         queue.append((r, depth + 1))
                         push("node", bvid=r["bvid"], title=r.get("title", ""),
                              author=r.get("author", ""), parent=bvid, depth=depth + 1)
+                        parentage.setdefault(r["bvid"], (bvid, None, depth + 1))
             # 每视频末尾固定抖动 sleep，缓解风控
             await asyncio.sleep(0.5 + random.random() * 0.6)
 
@@ -726,6 +795,10 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                 save_visited(visited)
         except Exception:
             pass
+        try:
+            append_history(session_hits)
+        except Exception as e:
+            logging.warning(f"落盘历史失败: {e}")
         task["done"] = True
 
 
@@ -831,6 +904,8 @@ async def scan(req: ScanRequest):
     cfg = load_config()
     if not cfg:
         raise HTTPException(400, "未配置")
+    if not req.keywords and not req.seed_bvids:
+        raise HTTPException(400, "keywords 或 seed_bvids 至少给一个")
     task_id = uuid.uuid4().hex[:12]
     TASKS[task_id] = {"events": [], "done": False, "cancel": False, "started_at": time.time()}
     # 清理超过 1 小时的旧任务
@@ -870,6 +945,105 @@ async def state_reset():
     before = len(load_visited())
     if STATE_PATH.exists():
         STATE_PATH.unlink()
+    return {"ok": True, "cleared": before}
+
+
+@app.get("/api/comments")
+async def comments_get(bvid: str, n_hot: int = 20, n_latest: int = 25):
+    """拉一份实时评论（hot + latest），给浮窗的『实时评论』section 用。"""
+    cfg = load_config()
+    if not cfg or not cfg.get("bilibili", {}).get("SESSDATA"):
+        raise HTTPException(400, "未配置 B站 Cookie")
+    credential = make_credential(cfg)
+    v = video.Video(bvid=bvid, credential=credential)
+    try:
+        info = await v.get_info()
+        aid = int(info.get("aid") or 0)
+    except Exception as e:
+        raise HTTPException(500, f"取视频信息失败: {e}")
+    if not aid:
+        raise HTTPException(404, "视频不存在或没有 aid")
+
+    async def fetch_full(order, n):
+        try:
+            res = await bili_comment.get_comments(
+                oid=aid, type_=CommentResourceType.VIDEO,
+                page_index=1, order=order, credential=credential,
+            )
+        except Exception as e:
+            logging.warning(f"取评论 {bvid} order={order} 失败: {e}")
+            return []
+        out = []
+        for r in ((res or {}).get("replies") or [])[:n]:
+            member = r.get("member") or {}
+            content = r.get("content") or {}
+            out.append({
+                "text": (content.get("message") or "").strip(),
+                "author": member.get("uname", ""),
+                "mid": member.get("mid", ""),
+                "likes": int(r.get("like", 0) or 0),
+                "rpid": r.get("rpid", 0),
+                "ctime": r.get("ctime", 0),
+            })
+        return [c for c in out if c["text"]]
+
+    try:
+        hot, latest = await asyncio.gather(
+            fetch_full(OrderType.LIKE, n_hot),
+            fetch_full(OrderType.TIME, n_latest),
+        )
+    except Exception as e:
+        raise HTTPException(500, f"拉评论失败: {e}")
+    return {"bvid": bvid, "hot": hot, "latest": latest}
+
+
+@app.post("/api/comment/send")
+async def comment_send(payload: dict):
+    """向指定视频发一条评论。需要 B站 Cookie 已配置。"""
+    bvid = (payload.get("bvid") or "").strip()
+    text = (payload.get("text") or "").strip()
+    if not bvid or not text:
+        raise HTTPException(400, "bvid 和 text 都必填")
+    if len(text) > 1000:
+        raise HTTPException(400, "评论文本过长")
+    cfg = load_config()
+    if not cfg or not cfg.get("bilibili", {}).get("SESSDATA"):
+        raise HTTPException(400, "未配置 B站 Cookie")
+    credential = make_credential(cfg)
+    try:
+        v = video.Video(bvid=bvid, credential=credential)
+        info = await v.get_info()
+        aid = int(info.get("aid") or 0)
+        if not aid:
+            raise RuntimeError("视频无 aid")
+        result = await bili_comment.send_comment(
+            text=text,
+            oid=aid,
+            type_=CommentResourceType.VIDEO,
+            credential=credential,
+        )
+        rpid = (result or {}).get("rpid") or (result or {}).get("rpid_str") or "?"
+        logging.info(f"评论发送成功 bvid={bvid} rpid={rpid}")
+        return {"ok": True, "rpid": rpid, "result": result}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logging.exception(f"发送评论失败 bvid={bvid}")
+        raise HTTPException(500, f"{type(e).__name__}: {e}")
+
+
+@app.get("/api/history")
+async def history_get():
+    """返回保存下来的所有命中记录（猎奇树用）。"""
+    return JSONResponse({"hits": load_history()})
+
+
+@app.post("/api/history/clear")
+async def history_clear():
+    """清空命中历史（猎奇树）。"""
+    before = len(load_history())
+    if HISTORY_PATH.exists():
+        HISTORY_PATH.unlink()
     return {"ok": True, "cleared": before}
 
 
