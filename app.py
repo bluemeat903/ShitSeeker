@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
 import time
 import uuid
@@ -29,8 +30,9 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 try:
-    from bilibili_api import Credential, search, video
-    from bilibili_api.search import SearchObjectType
+    from bilibili_api import Credential, comment as bili_comment, search, video
+    from bilibili_api.comment import CommentResourceType, OrderType
+    from bilibili_api.search import OrderVideo, SearchObjectType
 except ImportError:
     raise SystemExit("缺少依赖: pip install bilibili-api-python")
 
@@ -38,6 +40,12 @@ try:
     from openai import AsyncOpenAI
 except ImportError:
     raise SystemExit("缺少依赖: pip install openai")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+
+# 安装 B 站 412 风控绕过补丁（SHA256 算力 puzzle）
+import bili412
+bili412.install()
 
 
 CONFIG_PATH = Path("config.json")
@@ -58,9 +66,6 @@ def load_visited() -> set[str]:
 def save_visited(visited: set[str]) -> None:
     with STATE_PATH.open("w", encoding="utf-8") as f:
         json.dump({"visited": sorted(visited)}, f, ensure_ascii=False, indent=2)
-
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
-
 
 # ---------- 配置 ----------
 
@@ -106,8 +111,9 @@ def strip_em(s: str) -> str:
 
 
 _ORDER_MAP = {
-    "totalrank": "totalrank", "click": "click", "pubdate": "pubdate",
-    "dm": "dm", "stow": "stow", "scores": "scores",
+    "totalrank": OrderVideo.TOTALRANK, "click": OrderVideo.CLICK,
+    "pubdate": OrderVideo.PUBDATE, "dm": OrderVideo.DM,
+    "stow": OrderVideo.STOW, "scores": OrderVideo.SCORES,
 }
 
 
@@ -174,38 +180,223 @@ async def get_related(bvid: str, limit: int) -> list[dict]:
     return items
 
 
-async def get_summary_and_info(bvid: str, credential: Credential) -> tuple[str, dict]:
-    """返回 (AI总结, 视频元信息)。元信息含 pic / stat / duration 等。"""
+TRIGGER_WORDS = {
+    "猎奇": [
+        "猎奇", "重口", "下饭", "什么鬼", "什么玩意", "好恶心", "辣眼", "辣眼睛",
+        "活久见", "怪谈", "瓦特", "我吐了", "瘆人", "细思极恐", "渗人", "晚上不敢睡",
+        "睡前不能看", "童年阴影", "童年噩梦",
+    ],
+    "抽象": [
+        "抽象", "鬼畜", "原批", "典", "急了", "麻了", "绷不住", "孝子", "玩抽象",
+        "giao", "奥利给", "电棍", "笑死", "笑不活", "笑麻", "笑拥", "草（", "草(",
+        "典中典", "典孝急麻绷",
+    ],
+    "烂梗": [
+        "栓Q", "退退退", "yyds", "绝绝子", "破防", "尊嘟假嘟", "芭比Q", "芭比q",
+        "背景太假", "我真的会谢", "那咋了", "纯纯", "炒鸡", "芜湖", "起飞", "孩子们",
+        "宝宝们", "家人们", "u1s1",
+    ],
+}
+
+_AT_RE = re.compile(r"@([^\s@\n\r,，。！!？?:：、\(（\)）\[\]【】]+)")
+
+# 明显是 bot / AI 助手 / 官方账号 — 直接拉黑
+AT_BLOCKLIST_NAMES: set[str] = {
+    "识图助手", "识图bot", "AI识图bot", "万能的AI识图bot", "万能识图bot",
+    "识片助手", "视频识片助手", "AI识片bot", "AI视频小助手",
+    "搜索一下bot", "搜索一下", "搜索助手",
+    "字幕侠", "字幕熊", "字幕组",
+    "B站小助手", "哔哩哔哩弹幕网", "哔哩哔哩", "bilibili",
+    "小爱同学", "小冰", "度娘", "Siri",
+    "弹幕姬", "BV号转换", "BV转换",
+}
+# 模糊命中：助手/bot/机器人/AI识*/B站官方 等后缀/前缀
+AT_BLOCKLIST_RX = re.compile(
+    r"(助手$|姬$|bot$|机器人$|^AI[识搜辨译]|^哔哩哔哩|^B站|官方|客服|小秘书)",
+    re.IGNORECASE,
+)
+
+
+def _is_bot_name(name: str) -> bool:
+    if name in AT_BLOCKLIST_NAMES:
+        return True
+    return bool(AT_BLOCKLIST_RX.search(name))
+
+
+_EMPTY_SIGNALS = {
+    "n_hot": 0, "n_latest": 0, "at_count": 0,
+    "at_examples": [], "trigger_hits": {}, "trigger_examples": {},
+    "top_comments": [],
+}
+
+
+async def _fetch_comments(aid: int, order, n: int, credential: Credential) -> tuple[list[dict], bool]:
+    """返回 (评论列表, 是否被 412 风控)"""
+    try:
+        res = await bili_comment.get_comments(
+            oid=int(aid),
+            type_=CommentResourceType.VIDEO,
+            page_index=1,
+            order=order,
+            credential=credential,
+        )
+    except Exception as e:
+        msg = str(e)
+        blocked = "412" in msg or "风控" in msg or "rejected" in msg.lower()
+        logging.warning(
+            f"取评论 aid={aid} order={order} 失败{'(412风控)' if blocked else ''}: {msg[:140]}"
+        )
+        return [], blocked
+    out = []
+    for r in ((res or {}).get("replies") or [])[:n]:
+        m = ((r.get("content") or {}).get("message") or "").strip()
+        if m:
+            out.append({"text": m, "likes": int(r.get("like", 0) or 0)})
+    return out, False
+
+
+async def get_comment_signals(bvid: str, credential: Credential,
+                              n_hot: int = 20, n_latest: int = 25) -> tuple[dict, dict]:
+    """
+    并发拉两批评论：
+      - LIKE 排序 → 用于「内容信号」（典型口碑 / 触发词命中 / 喂给 DeepSeek）
+      - TIME 排序 → 用于「@ 朋友活性」（最近还有没有人在 @ 朋友来看这玩意）
+    """
     v = video.Video(bvid=bvid, credential=credential)
-    info: dict = {}
-    summary = ""
     try:
         info = await v.get_info()
     except Exception as e:
         logging.warning(f"取 {bvid} info 失败: {e}")
-        return "", {}
-    try:
-        cid = info["cid"]
-        up_mid = info["owner"]["mid"]
-        conclusion = await v.get_ai_conclusion(cid=cid, up_mid=up_mid)
-        mr = (conclusion or {}).get("model_result", {}) or {}
-        summary_text = mr.get("summary", "") or ""
-        outline = mr.get("outline") or []
-        parts = [summary_text] if summary_text else []
-        for sec in outline:
-            t = sec.get("title", "")
-            if t:
-                parts.append(f"- {t}")
-        summary = "\n".join(parts).strip()
-    except Exception as e:
-        logging.warning(f"取 {bvid} AI 总结失败: {e}")
-    return summary, info
+        return dict(_EMPTY_SIGNALS), {}
+
+    aid = info.get("aid")
+    if not aid:
+        return dict(_EMPTY_SIGNALS), info
+
+    # 串行拉取（不并发）以降低风控指纹；中间抖动 0.4-0.9s
+    hot, blocked_hot = await _fetch_comments(aid, OrderType.LIKE, n_hot, credential)
+    await asyncio.sleep(0.4 + random.random() * 0.5)
+    latest, blocked_latest = await _fetch_comments(aid, OrderType.TIME, n_latest, credential)
+
+    # @ 朋友：从最新评论里数
+    # 先两遍：① 统计每个 @ 名字的出现次数 → 找出『被反复 @ 的（≈名人/UP/bot）』
+    #        ② 再用过滤后的有效 @ 重新计数
+    popular_threshold = 3  # 同名出现 ≥ N 次视作名人（与 cfg 解耦，作为函数默认）
+    # 注：cfg 在调用方传入，这里默认 3；如需可改为参数。
+    name_counts: dict[str, int] = {}
+    for c in latest:
+        for name in _AT_RE.findall(c["text"]):
+            name_counts[name] = name_counts.get(name, 0) + 1
+
+    blocked_bot = {n for n in name_counts if _is_bot_name(n)}
+    blocked_popular = {n for n, k in name_counts.items()
+                       if k >= popular_threshold and n not in blocked_bot}
+    blocked_names = blocked_bot | blocked_popular
+
+    # at_count       = 有效 @ 总数（已过滤 bot/名人）
+    # at_uniq_count  = 含至少一个有效 @ 的评论条数
+    at_count = 0
+    at_uniq_count = 0
+    at_examples: list[str] = []
+    for c in latest:
+        msg = c["text"]
+        valid = [n for n in _AT_RE.findall(msg) if n not in blocked_names]
+        if valid:
+            at_count += len(valid)
+            at_uniq_count += 1
+            if len(at_examples) < 5:
+                at_examples.append(msg[:100])
+
+    # 触发词：从热评里数
+    trigger_hits = {cat: 0 for cat in TRIGGER_WORDS}
+    trigger_examples: dict[str, list[str]] = {cat: [] for cat in TRIGGER_WORDS}
+    for c in hot:
+        msg = c["text"]
+        for cat, words in TRIGGER_WORDS.items():
+            if any(w.lower() in msg.lower() for w in words):
+                trigger_hits[cat] += 1
+                if len(trigger_examples[cat]) < 2:
+                    trigger_examples[cat].append(msg[:80])
+
+    # 给前端展示被过滤掉的名字 (top 8 by count)
+    filtered_list = sorted(
+        ((n, name_counts[n], "bot" if n in blocked_bot else "名人")
+         for n in blocked_names),
+        key=lambda x: -x[1],
+    )[:8]
+
+    signals = {
+        "n_hot": len(hot),
+        "n_latest": len(latest),
+        "at_count": at_count,
+        "at_uniq_count": at_uniq_count,
+        "at_ratio": (at_uniq_count / len(latest)) if latest else 0.0,
+        "at_examples": at_examples,
+        "at_blocked": [{"name": n, "count": k, "kind": kind}
+                       for (n, k, kind) in filtered_list],
+        "trigger_hits": trigger_hits,
+        "trigger_examples": trigger_examples,
+        "top_comments": [c["text"] for c in hot[:20]],
+        "risk_blocked": bool(blocked_hot or blocked_latest),
+    }
+    return signals, info
 
 
-async def get_summary(bvid: str, credential: Credential) -> str:
-    """旧接口，保持兼容。"""
-    s, _ = await get_summary_and_info(bvid, credential)
-    return s
+def build_judge_text(title: str, author: str, desc: str, signals: dict) -> str:
+    """把评论信号渲染成给 DeepSeek 的输入文本（两类来源分开标注）。"""
+    lines = [f"标题: {title}", f"UP主: {author}"]
+    if desc:
+        lines.append(f"简介: {desc[:160]}")
+
+    n_hot = signals.get("n_hot", 0)
+    n_latest = signals.get("n_latest", 0)
+    if n_hot == 0 and n_latest == 0:
+        lines.append("评论区: 无可用样本（可能被关闭/隐藏，仅凭标题与简介判定）")
+        return "\n".join(lines)
+
+    th = signals.get("trigger_hits", {})
+    at_count = signals.get("at_count", 0)
+    at_uniq = signals.get("at_uniq_count", 0)
+    at_ratio = signals.get("at_ratio", 0.0)
+
+    blocked = signals.get("at_blocked", [])
+    blocked_note = ""
+    if blocked:
+        sample = "、".join(f"{b['name']}×{b['count']}({b['kind']})" for b in blocked[:5])
+        blocked_note = f"   （已过滤 bot/名人 {len(blocked)} 个: {sample}）"
+
+    lines.extend([
+        "",
+        f"【按时间拉取的最新 {n_latest} 条评论 · 用于活性信号】",
+        f"★ @ 朋友活性: {at_uniq}/{n_latest} 条评论含 @（比例 {at_ratio:.0%}），"
+        f"有效 @ 次数 {at_count}",
+        "   ↑ 注意：这里只数『真朋友 @』——已剔除 AI 助手/识图 bot/弹幕姬/被反复 @ 的名人。",
+        blocked_note if blocked_note else None,
+        "   这是非常强的双向信号：",
+        "     · 比例 ≥ 30% → 几乎可以肯定是猎奇/抽象/烂梗，"
+        "即便热评偏隐晦（『懂的都懂 / 草』）也应倾向 is_match=true",
+        "     · 比例 < 5% 且样本充足 → 几乎可以肯定不是，"
+        "哪怕标题有梗、热评有零星触发词也应 is_match=false（群众不愿分享 = 不是真的稀有）",
+    ])
+    lines = [l for l in lines if l is not None]
+    at_ex = signals.get("at_examples", [])
+    if at_ex:
+        lines.append("最新 @ 示例:")
+        for c in at_ex:
+            lines.append(f"  · {c}")
+
+    lines.extend([
+        "",
+        f"【按点赞拉取的热评 {n_hot} 条 · 视频的典型口碑】",
+        f"三类触发词命中: 猎奇 {th.get('猎奇', 0)} · 抽象 {th.get('抽象', 0)} · "
+        f"烂梗 {th.get('烂梗', 0)}（同条评论每类只算一次）",
+        "",
+        "热评原文（作为主要定性证据，请综合判断这些评论是否在表达"
+        "『这视频太猎奇 / 太抽象 / 全是烂梗』）:",
+    ])
+    for c in signals.get("top_comments", []):
+        lines.append(f"  · {c[:140]}")
+    return "\n".join(lines)
 
 
 class Judge:
@@ -215,16 +406,72 @@ class Judge:
         self.model = d["model"]
         self.prompt = cfg.get("judge_prompt", "")
 
-    async def judge(self, title: str, author: str, summary: str,
-                    required_tags: list[str] | None = None) -> dict:
-        extra = ""
+    async def reconsider(self, user_text: str,
+                         required_tags: list[str] | None = None) -> dict:
+        """
+        @ 救活的二次判断：第一次 DS 判否但 @ 比例高，复议时要分辨：
+        (A) 真猎奇/抽象/烂梗 vs (B) 游戏攻略召集 / (C) 粉丝打卡 / (D) 信息分享
+        """
+        extra = (
+            "\n\n【二次判断 · @救活复议】"
+            "本次输入是一个『DS 第一次判为不命中，但 @ 朋友比例 ≥ 30%』的边界 case。"
+            "高 @ 比例可能来自以下任一类，请明确二选一：\n"
+            "  (A) 真·猎奇/抽象/烂梗——用户在叫朋友『来看这破玩意儿』\n"
+            "  (B) 游戏攻略/解法召集——『@xxx 这个 BOSS 你打过没』『这装备配置对吧』\n"
+            "  (C) 粉丝打卡/抽奖召集——『@xxx 来打卡』『抽奖求带』\n"
+            "  (D) 实用信息分享/教程转发——『@xxx 这个有用』\n\n"
+            "判定要点：\n"
+            "  · (B) 评论通常含 BOSS / 装备 / 通关 / 版本 / 技能名 / 数值 / 攻略 / 配队\n"
+            "  · (C) 评论很短很整齐，多 emoji，多重复语\n"
+            "  · (D) 评论里出现 教程 / 方法 / 链接 / 求 / 谢 等关键词\n"
+            "  · (A) 评论才有真实情绪反应：太离谱/我吐了/笑死/什么鬼/活久见\n\n"
+            "输出：\n"
+            "  · 如果是 (A) → is_match=true，score≥7，给猎奇/抽象/烂梗中证据最强的 tag\n"
+            "  · 如果是 (B)(C)(D) → is_match=false，score≤3，reason 标明类别"
+        )
         if required_tags:
-            extra = (
+            extra += (
+                f"\n\n【本次扫描必须同时满足】{required_tags}"
+                "，缺任一就 is_match=false。"
+            )
+        try:
+            resp = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": self.prompt + extra},
+                    {"role": "user", "content": user_text},
+                ],
+                temperature=0.2,
+                response_format={"type": "json_object"},
+            )
+            return json.loads(resp.choices[0].message.content or "{}")
+        except Exception as e:
+            logging.warning(f"DeepSeek 复议失败: {e}")
+            return {"is_match": False, "score": 0, "tag": "错误", "reason": str(e)}
+
+    async def judge(self, user_text: str,
+                    required_tags: list[str] | None = None) -> dict:
+        extra = (
+            "\n\n【本次输入说明】用户消息里给你的不是 AI 自动总结，而是：标题 + UP主 + "
+            "对评论区的统计分析（@朋友活性 + 三类触发词命中数 + 热评原文）。"
+            "评论是最直接的群众反应：猎奇视频下方常见『太猎奇了 / 我吐了 / 活久见』 + 大量 "
+            "@ 朋友『来看这玩意』；抽象视频下方常见『典 / 急 / 麻 / 绷 / 笑死』；烂梗视频"
+            "下方梗词扎堆。把这些当作主要证据。"
+            "\n\n【强信号优先】"
+            "@ 朋友活性比例（at_ratio）是最强的单一信号——正常教程/科普/Vlog "
+            "几乎不会出现 @ 朋友。"
+            "\n  · 若 at_ratio ≥ 30%：即便热评偏隐晦或没典型梗词，也应倾向命中并给 score≥7；"
+            "只要不是明显的对立信号（粉丝打卡 / 抽奖召集），按猎奇/抽象/烂梗中证据最强的那类判。"
+            "\n  · 若 at_ratio < 5% 且最新评论样本 ≥ 10 条：直接给 is_match=false，"
+            "score≤3。哪怕标题有触发词、热评里有零星梗，群众不愿 @ 朋友来看，"
+            "就不算真正的猎奇/抽象/烂梗。"
+        )
+        if required_tags:
+            extra += (
                 f"\n\n【本次扫描必须同时满足的所有标签】{required_tags}\n"
                 f"视频必须同时具备以上每一个标签的特征才能 is_match=true，"
                 "缺任何一个都判 false。"
             )
-        user_text = f"标题: {title}\nUP主: {author}\nAI 总结:\n{summary or '(无总结)'}"
         try:
             resp = await self.client.chat.completions.create(
                 model=self.model,
@@ -301,6 +548,8 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
             for v in items:
                 if v["bvid"] not in visited:
                     queue.append((v, 0))
+                    push("node", bvid=v["bvid"], title=v["title"], author=v["author"],
+                         parent=None, parent_kw=kw, depth=0)
                     new_count += 1
             push("log", level="info",
                  message=f"  共得 {len(items)} 条，加入队列 {new_count} 条新视频（去重历史后）")
@@ -308,6 +557,7 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
 
         processed = 0
         hits = 0
+        risk_streak = 0   # 连续 412 计数
         while queue and processed < req.max_videos:
             if task["cancel"]:
                 push("log", level="info", message="已取消")
@@ -321,12 +571,29 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
 
             push("progress", processed=processed, queued=len(queue), hits=hits, total=req.max_videos)
             push("log", level="info", message=f"[{processed}/{req.max_videos}] depth={depth} {bvid} 《{v['title']}》")
+            push("processing", bvid=bvid)
 
-            summary, vinfo = await get_summary_and_info(bvid, credential)
-            if summary:
-                push("log", level="debug", message=f"  AI总结: {summary[:60]}…")
+            signals, vinfo = await get_comment_signals(bvid, credential)
+            th = signals.get("trigger_hits", {})
+            if signals.get("risk_blocked"):
+                risk_streak += 1
+                push("log", level="error",
+                     message=f"  ⚠ B站 风控 412 (连续 {risk_streak} 次)，评论拿不到")
+                if risk_streak >= 5:
+                    push("error", message=(
+                        "连续 5 次触发 B站 风控 (412)，已自动停止。"
+                        "建议等 5-10 分钟再扫，或者降低速度 / 换 Cookie / 换网络。"
+                    ))
+                    break
+            else:
+                risk_streak = 0
+                push("log", level="debug",
+                     message=f"  评论信号: hot={signals['n_hot']} latest={signals['n_latest']} "
+                             f"@={signals['at_count']}  "
+                             f"猎奇={th.get('猎奇',0)} 抽象={th.get('抽象',0)} 烂梗={th.get('烂梗',0)}")
 
-            verdict = await judge.judge(v["title"], v["author"], summary or v.get("desc", ""), required_tags)
+            judge_text = build_judge_text(v["title"], v["author"], v.get("desc", ""), signals)
+            verdict = await judge.judge(judge_text, required_tags)
             raw_match = bool(verdict.get("is_match"))
             score = verdict.get("score", 0)
             try:
@@ -340,6 +607,53 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
             push("log", level="info",
                  message=f"  → raw={raw_match} score={score} tag={tag} | {reason}"
                           + (f"  [PASS≥{threshold}]" if is_match else f"  [REJECT<{threshold}]"))
+
+            # @ 朋友救活：DS 没过门槛但 @ 比例够高 → 把信号给 DS 让其二次判断
+            # （硬救活会把游戏攻略/抽奖召集/粉丝打卡误收，所以改成复议）
+            rescue_min_count = int(cfg.get("at_rescue_min_count", 5))
+            rescue_min_ratio = float(cfg.get("at_rescue_min_ratio", 0.30))
+            at_uniq = signals.get("at_uniq_count", 0)
+            at_ratio = signals.get("at_ratio", 0.0)
+            n_lat = signals.get("n_latest", 0)
+            reconsidered = False
+            if (not is_match) and at_uniq >= rescue_min_count and at_ratio >= rescue_min_ratio:
+                push("log", level="info",
+                     message=f"  ⚖ @救活复议: @uniq={at_uniq}/{n_lat}={at_ratio:.0%}, 让 DS 二次判断…")
+                reconsidered = True
+                verdict2 = await judge.reconsider(judge_text, required_tags)
+                raw2 = bool(verdict2.get("is_match"))
+                score2_raw = verdict2.get("score", 0)
+                try:
+                    score2_num = float(score2_raw)
+                except Exception:
+                    score2_num = 0
+                tag2 = verdict2.get("tag", "?")
+                reason2 = verdict2.get("reason", "")
+                if raw2 and score2_num >= threshold:
+                    is_match = True
+                    tag = tag2 if tag2 in ("猎奇", "抽象", "烂梗") else tag
+                    score = score2_raw
+                    reason = f"⚖ @救活复议通过 (二次 score={score2_raw} tag={tag2}): {reason2}  | 原: {reason}"
+                    push("log", level="ok",
+                         message=f"  ✓ 复议通过 → tag={tag} score={score} | {reason2}")
+                else:
+                    reason = f"⚖ @救活复议仍拒 (二次 score={score2_raw} tag={tag2}): {reason2}  | 原: {reason}"
+                    push("log", level="info",
+                         message=f"  ✗ 复议仍拒 (tag={tag2} score={score2_raw}) | {reason2}")
+
+            # @ 朋友否决：DS 即便过了，若 @ 比例太低 → 毙掉
+            veto_max_ratio = float(cfg.get("at_veto_max_ratio", 0.05))
+            veto_min_sample = int(cfg.get("at_veto_min_sample", 10))
+            if is_match and n_lat >= veto_min_sample and at_ratio < veto_max_ratio:
+                is_match = False
+                veto_msg = (f"@否决: 最新 {n_lat} 条评论 @ 比例仅 {at_ratio:.0%} "
+                            f"(<{veto_max_ratio:.0%})，群众不愿分享——"
+                            f"原通过理由: {reason}")
+                reason = veto_msg
+                push("log", level="info",
+                     message=f"  ✗ @否决 @uniq={at_uniq}/{n_lat}={at_ratio:.0%} "
+                             f"(阈值 {veto_max_ratio:.0%}) → REJECT")
+            push("verdict", bvid=bvid, is_match=is_match, score=score, tag=tag if is_match else None)
 
             if is_match:
                 hits += 1
@@ -356,12 +670,25 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     "tag": tag,
                     "score": score,
                     "reason": reason,
-                    "summary": (summary or "")[:200],
                     "suggested_comment": f"{names} 这玩意儿你们品品：{tag}",
                     "pic": (vinfo or {}).get("pic", ""),
                     "play": stat.get("view", 0),
                     "danmaku": stat.get("danmaku", 0),
                     "duration": dur_str,
+                    "desc": (v.get("desc", "") or "")[:240],
+                    "signals": {
+                        "n_hot": signals.get("n_hot", 0),
+                        "n_latest": signals.get("n_latest", 0),
+                        "at_count": signals.get("at_count", 0),
+                        "at_uniq_count": signals.get("at_uniq_count", 0),
+                        "at_ratio": signals.get("at_ratio", 0.0),
+                        "at_examples": signals.get("at_examples", []),
+                        "at_blocked": signals.get("at_blocked", []),
+                        "trigger_hits": signals.get("trigger_hits", {}),
+                        "trigger_examples": signals.get("trigger_examples", {}),
+                    },
+                    "reconsidered": reconsidered,
+                    "top_comments": signals.get("top_comments", []),
                 })
 
                 # DFS 深挖：命中后立刻把它的推荐插到队首
@@ -372,9 +699,11 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                     for r in related:
                         if r["bvid"] and r["bvid"] not in visited:
                             queue.insert(0, (r, depth + 1))  # 插队首
+                            push("node", bvid=r["bvid"], title=r.get("title", ""),
+                                 author=r.get("author", ""), parent=bvid, depth=depth + 1)
                             inserted += 1
                     push("log", level="debug", message=f"    插入队首 {inserted} 条")
-                    await asyncio.sleep(0.3)
+                    await asyncio.sleep(0.5 + random.random() * 0.6)
                     continue  # 跳过下方的 BFS 推荐（已在 DFS 里加过）
 
             if depth < req.max_depth:
@@ -382,7 +711,10 @@ async def run_scan(task_id: str, req: ScanRequest, cfg: dict) -> None:
                 for r in related:
                     if r["bvid"] and r["bvid"] not in visited:
                         queue.append((r, depth + 1))
-                await asyncio.sleep(0.3)
+                        push("node", bvid=r["bvid"], title=r.get("title", ""),
+                             author=r.get("author", ""), parent=bvid, depth=depth + 1)
+            # 每视频末尾固定抖动 sleep，缓解风控
+            await asyncio.sleep(0.5 + random.random() * 0.6)
 
         push("done", processed=processed, hits=hits)
     except Exception as e:
@@ -467,6 +799,26 @@ async def update_config(payload: dict):
     if "min_score_threshold" in payload:
         try:
             cur["min_score_threshold"] = float(payload["min_score_threshold"])
+        except Exception:
+            pass
+    if "at_rescue_min_count" in payload:
+        try:
+            cur["at_rescue_min_count"] = int(payload["at_rescue_min_count"])
+        except Exception:
+            pass
+    if "at_rescue_min_ratio" in payload:
+        try:
+            cur["at_rescue_min_ratio"] = float(payload["at_rescue_min_ratio"])
+        except Exception:
+            pass
+    if "at_veto_max_ratio" in payload:
+        try:
+            cur["at_veto_max_ratio"] = float(payload["at_veto_max_ratio"])
+        except Exception:
+            pass
+    if "at_veto_min_sample" in payload:
+        try:
+            cur["at_veto_min_sample"] = int(payload["at_veto_min_sample"])
         except Exception:
             pass
     save_config(cur)
